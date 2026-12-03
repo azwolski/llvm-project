@@ -48630,18 +48630,51 @@ combineExtractFromVectorLoad(SDNode *N, EVT VecVT, SDValue SrcVec, uint64_t Idx,
   });
 
   auto *LoadVec = dyn_cast<LoadSDNode>(SrcVec);
-  if (LoadVec && ISD::isNormalLoad(LoadVec) && VT.isInteger() &&
+  if (LoadVec && ISD::isUNINDEXEDLoad(LoadVec) && VT.isInteger() &&
       VecVT.getVectorElementType() == VT &&
       VecVT.getSizeInBits() == SrcVec.getValueSizeInBits() &&
       DCI.isAfterLegalizeDAG() && !LikelyUsedAsVector && LoadVec->isSimple()) {
-    SDValue NewPtr = TLI.getVectorElementPointer(
-        DAG, LoadVec->getBasePtr(), VecVT, DAG.getVectorIdxConstant(Idx, dl));
-    unsigned PtrOff = VT.getSizeInBits() * Idx / 8;
-    MachinePointerInfo MPI = LoadVec->getPointerInfo().getWithOffset(PtrOff);
+    ISD::LoadExtType ExtType = LoadVec->getExtensionType();
+    if (ExtType == ISD::NON_EXTLOAD) {
+      SDValue NewPtr = TLI.getVectorElementPointer(
+          DAG, LoadVec->getBasePtr(), VecVT, DAG.getVectorIdxConstant(Idx, dl));
+      unsigned PtrOff = VT.getSizeInBits() * Idx / 8;
+      MachinePointerInfo MPI = LoadVec->getPointerInfo().getWithOffset(PtrOff);
+      Align Alignment = commonAlignment(LoadVec->getAlign(), PtrOff);
+      SDValue Load = DAG.getLoad(
+          VT, dl, LoadVec->getChain(), NewPtr, MPI, Alignment,
+          LoadVec->getMemOperand()->getFlags(), LoadVec->getAAInfo());
+      DAG.makeEquivalentMemoryOrdering(LoadVec, Load);
+      return Load;
+    }
+
+    if (any_of(N->users(),
+               [](SDNode *Use) { return Use->getOpcode() == ISD::BITCAST; }))
+      return SDValue();
+    if (VecVT != LoadVec->getValueType(0))
+      return SDValue();
+
+    EVT MemVT = LoadVec->getMemoryVT();
+    if (!MemVT.isFixedLengthVector() ||
+        MemVT.getVectorNumElements() != VecVT.getVectorNumElements())
+      return SDValue();
+
+    EVT MemEltVT = MemVT.getVectorElementType();
+    if (!MemEltVT.isByteSized())
+      return SDValue();
+
+    unsigned PtrOff = MemEltVT.getSizeInBits() * Idx / 8;
     Align Alignment = commonAlignment(LoadVec->getAlign(), PtrOff);
-    SDValue Load =
-        DAG.getLoad(VT, dl, LoadVec->getChain(), NewPtr, MPI, Alignment,
-                    LoadVec->getMemOperand()->getFlags(), LoadVec->getAAInfo());
+    if (!TLI.isLoadLegal(VT, MemEltVT, Alignment, LoadVec->getAddressSpace(),
+                         ExtType, /*Atomic=*/false))
+      return SDValue();
+
+    SDValue NewPtr = TLI.getVectorElementPointer(
+        DAG, LoadVec->getBasePtr(), MemVT, DAG.getVectorIdxConstant(Idx, dl));
+    MachinePointerInfo MPI = LoadVec->getPointerInfo().getWithOffset(PtrOff);
+    SDValue Load = DAG.getExtLoad(
+        ExtType, dl, VT, LoadVec->getChain(), NewPtr, MPI, MemEltVT, Alignment,
+        LoadVec->getMemOperand()->getFlags(), LoadVec->getAAInfo());
     DAG.makeEquivalentMemoryOrdering(LoadVec, Load);
     return Load;
   }
