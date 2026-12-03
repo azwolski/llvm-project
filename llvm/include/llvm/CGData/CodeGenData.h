@@ -314,11 +314,11 @@ enum CGDataVersion {
 const uint64_t Version = CGDataVersion::CurrentVersion;
 
 struct Header {
-  uint64_t Magic;
-  uint32_t Version;
-  uint32_t DataKind;
-  uint64_t OutlinedHashTreeOffset;
-  uint64_t StableFunctionMapOffset;
+  uint64_t Magic = 0;
+  uint32_t Version = 0;
+  uint32_t DataKind = 0;
+  uint64_t OutlinedHashTreeOffset = 0;
+  uint64_t StableFunctionMapOffset = 0;
 
   // New fields should only be added at the end to ensure that the size
   // computation is correct. The methods below need to be updated to ensure that
