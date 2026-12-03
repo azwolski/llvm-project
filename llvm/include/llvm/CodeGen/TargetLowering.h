@@ -3414,6 +3414,16 @@ public:
     return false;
   }
 
+  /// Return true if CodeGenPrepare should push a vector integer extension past
+  /// constant-lane extracts feeding scalar GEPs so SelectionDAG can fold the
+  /// extracts into scalar extending loads.
+  virtual bool shouldScalarizeVectorLoadExt(ISD::LoadExtType ExtType,
+                                            EVT DstEltVT, EVT SrcEltVT,
+                                            Align Alignment,
+                                            unsigned AddrSpace) const {
+    return false;
+  }
+
   /// Return true if the target supplies and combines to a paired load
   /// two loaded values of type LoadedType next to each other in memory.
   /// RequiredAlignment gives the minimal alignment constraints that must be met

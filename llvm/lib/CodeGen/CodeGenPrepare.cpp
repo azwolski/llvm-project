@@ -292,6 +292,7 @@ private:
                                ModifyDT &ModifiedDT);
   bool optimizeInlineAsmInst(CallInst *CS);
   bool optimizeCallInst(CallInst *CI, ModifyDT &ModifiedDT);
+  bool scalarizeVectorLoadExtForGEPs(CastInst &VecExt);
   bool optimizeExt(Instruction *&I);
   bool optimizeExtUses(Instruction *I);
   bool optimizeLoadExt(LoadInst *Load);
@@ -6978,6 +6979,95 @@ bool CodeGenPrepare::canFormExtLd(
   return TLI->isExtLoad(LI, Inst, *DL);
 }
 
+/// Push vector integer extensions past constant-lane extracts feeding scalar
+/// GEPs when the target prefers folding them into scalar extending loads.
+bool CodeGenPrepare::scalarizeVectorLoadExtForGEPs(CastInst &VecExt) {
+  assert((isa<SExtInst>(VecExt) || isa<ZExtInst>(VecExt)) &&
+         "Expected integer extension");
+  auto *DstVecTy = dyn_cast<FixedVectorType>(VecExt.getType());
+  if (!DstVecTy || VecExt.use_empty())
+    return false;
+
+  auto *Load = dyn_cast<LoadInst>(VecExt.getOperand(0));
+  if (!Load || !Load->isSimple() || !Load->hasOneUse() ||
+      Load->getParent() != VecExt.getParent())
+    return false;
+
+  auto *SrcVecTy = cast<FixedVectorType>(Load->getType());
+  Type *SrcEltTy = SrcVecTy->getElementType();
+  Type *DstEltTy = DstVecTy->getElementType();
+  EVT SrcEltVT = TLI->getValueType(*DL, SrcEltTy, /*AllowUnknown=*/true);
+  EVT DstEltVT = TLI->getValueType(*DL, DstEltTy, /*AllowUnknown=*/true);
+  if (!SrcEltVT.isSimple() || !DstEltVT.isSimple() || !SrcEltVT.isByteSized())
+    return false;
+
+  Align EltAlign = commonAlignment(Load->getAlign(), SrcEltVT.getStoreSize());
+  unsigned AddrSpace = Load->getPointerAddressSpace();
+  ISD::LoadExtType ExtType =
+      isa<SExtInst>(VecExt) ? ISD::SEXTLOAD : ISD::ZEXTLOAD;
+  if (!TLI->shouldScalarizeVectorLoadExt(ExtType, DstEltVT, SrcEltVT, EltAlign,
+                                         AddrSpace) ||
+      !TLI->allowsMemoryAccessForAlignment(VecExt.getContext(), *DL, SrcEltVT,
+                                           AddrSpace, EltAlign))
+    return false;
+
+  BasicBlock *BB = VecExt.getParent();
+  TargetTransformInfo::TargetCostKind CostKind =
+      (OptSize || llvm::shouldOptimizeForSize(BB, PSI, BFI))
+          ? TargetTransformInfo::TCK_CodeSize
+          : TargetTransformInfo::TCK_RecipThroughput;
+  const auto GetLoadCost = [&](Type *Ty, Align Alignment) {
+    return TTI->getMemoryOpCost(Instruction::Load, Ty, Alignment, AddrSpace,
+                                CostKind);
+  };
+  InstructionCost VectorCost =
+      GetLoadCost(SrcVecTy, Load->getAlign()) +
+      TTI->getCastInstrCost(VecExt.getOpcode(), DstVecTy, SrcVecTy,
+                            TargetTransformInfo::getCastContextHint(&VecExt),
+                            CostKind, &VecExt);
+  unsigned NumExtracts = 0;
+  for (User *U : VecExt.users()) {
+    auto *Extract = dyn_cast<ExtractElementInst>(U);
+    auto *LaneIdx =
+        Extract ? dyn_cast<ConstantInt>(Extract->getIndexOperand()) : nullptr;
+    if (!LaneIdx || LaneIdx->getValue().uge(DstVecTy->getNumElements()) ||
+        Extract->getParent() != BB || Extract->use_empty() ||
+        !all_of(Extract->users(), [&](User *ExtractUser) {
+          const auto *GEP = dyn_cast<GetElementPtrInst>(ExtractUser);
+          return GEP && !GEP->getType()->isVectorTy() &&
+                 DL->getIndexTypeSizeInBits(GEP->getType()) ==
+                     DstEltVT.getSizeInBits();
+        }))
+      return false;
+    VectorCost += TTI->getVectorInstrCost(Instruction::ExtractElement, DstVecTy,
+                                          CostKind, LaneIdx->getZExtValue());
+    ++NumExtracts;
+  }
+  InstructionCost ScalarCost = NumExtracts * GetLoadCost(SrcEltTy, EltAlign);
+  if (!VectorCost.isValid() || !ScalarCost.isValid() ||
+      ScalarCost >= VectorCost)
+    return false;
+
+  for (User *U : make_early_inc_range(VecExt.users())) {
+    auto *Extract = cast<ExtractElementInst>(U);
+    IRBuilder<> Builder(Extract);
+    Value *NewExtract =
+        Builder.CreateExtractElement(Load, Extract->getIndexOperand());
+    auto *ScalarExt = cast<Instruction>(
+        Builder.CreateCast(VecExt.getOpcode(), NewExtract, DstEltTy));
+    ScalarExt->copyIRFlags(&VecExt);
+    ScalarExt->setDebugLoc(VecExt.getDebugLoc());
+    replaceAllUsesWith(Extract, ScalarExt, FreshBBs, IsHugeFunc);
+    if (CurInstIterator != BB->end() && &*CurInstIterator == Extract)
+      CurInstIterator = std::next(Extract->getIterator());
+    removeAllAssertingVHReferences(Extract);
+    Extract->eraseFromParent();
+  }
+  removeAllAssertingVHReferences(&VecExt);
+  VecExt.eraseFromParent();
+  return true;
+}
+
 /// Move a zext or sext fed by a load into the same basic block as the load,
 /// unless conditions are unfavorable. This allows SelectionDAG to fold the
 /// extend into the load.
@@ -8899,6 +8989,9 @@ bool CodeGenPrepare::optimizeInst(Instruction *I, ModifyDT &ModifiedDT) {
       return true;
 
     if (isa<ZExtInst>(I) || isa<SExtInst>(I)) {
+      if (scalarizeVectorLoadExtForGEPs(*CI))
+        return true;
+
       /// Sink a zext or sext into its user blocks if the target type doesn't
       /// fit in one register
       if (TLI->getTypeAction(CI->getContext(),

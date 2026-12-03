@@ -3711,6 +3711,18 @@ bool X86TargetLowering::shouldScalarizeBinop(SDValue VecOp) const {
   return isOperationLegalOrCustomOrPromote(Opc, ScalarVT);
 }
 
+bool X86TargetLowering::shouldScalarizeVectorLoadExt(ISD::LoadExtType ExtType,
+                                                     EVT DstEltVT, EVT SrcEltVT,
+                                                     Align Alignment,
+                                                     unsigned AddrSpace) const {
+  // X86 combineExtractFromVectorLoad folds i32 extracts from vector loads into
+  // scalar loads that combine with i64 zext/sext. Narrower integer extracts can
+  // lower to PEXTRB/PEXTRW during legalization before load folding runs.
+  return SrcEltVT == MVT::i32 && isTypeLegal(DstEltVT) &&
+         isLoadLegal(DstEltVT, SrcEltVT, Alignment, AddrSpace, ExtType,
+                     /*Atomic=*/false);
+}
+
 bool X86TargetLowering::shouldFormOverflowOp(unsigned Opcode, EVT VT,
                                              bool) const {
   // TODO: Allow vectors?

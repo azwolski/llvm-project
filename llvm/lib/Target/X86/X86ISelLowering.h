@@ -589,6 +589,10 @@ namespace llvm {
     /// supported.
     bool shouldScalarizeBinop(SDValue) const override;
 
+    bool shouldScalarizeVectorLoadExt(ISD::LoadExtType ExtType, EVT DstEltVT,
+                                      EVT SrcEltVT, Align Alignment,
+                                      unsigned AddrSpace) const override;
+
     /// Extract of a scalar FP value from index 0 of a vector is free.
     bool isExtractVecEltCheap(EVT VT, unsigned Index) const override {
       EVT EltVT = VT.getScalarType();
