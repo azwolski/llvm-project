@@ -44,3 +44,17 @@ RUN: printf '\040\000\000\000\000\000\000\000' >> %t_eof.cgdata
 RUN: printf '\040\000\000\000\000\000\000\000' >> %t_eof.cgdata
 RUN: not llvm-cgdata --show %t_eof.cgdata 2>&1 | FileCheck %s  --check-prefix=EOF
 EOF: {{.}}cgdata: end of File
+
+# Version 0 is unsupported.
+RUN: printf '\377cgdata\201' > %t_v0.cgdata
+RUN: printf '\000\000\000\000' >> %t_v0.cgdata
+RUN: printf '\000\000\000\000' >> %t_v0.cgdata
+RUN: printf '\030\000\000\000\000\000\000\000' >> %t_v0.cgdata
+RUN: not llvm-cgdata --show %t_v0.cgdata 2>&1 | FileCheck %s --check-prefix=BAD_VERSION
+
+# Version 1 predates StableFunctionMapOffset, so setting StableFunctionMergingMap is invalid.
+RUN: printf '\377cgdata\201' > %t_v1_stable.cgdata
+RUN: printf '\001\000\000\000' >> %t_v1_stable.cgdata
+RUN: printf '\002\000\000\000' >> %t_v1_stable.cgdata
+RUN: printf '\030\000\000\000\000\000\000\000' >> %t_v1_stable.cgdata
+RUN: not llvm-cgdata --show %t_v1_stable.cgdata 2>&1 | FileCheck %s --check-prefix=CORRUPT
