@@ -3,6 +3,7 @@
 // RUN: not llvm-tblgen -gen-intrinsic-impl -I %p/../../include -DOVERLAP %s 2>&1 | FileCheck --check-prefix=OVERLAP %s -DFILE=%s
 // RUN: not llvm-tblgen -gen-intrinsic-impl -I %p/../../include -DMISSING_IMMARG %s 2>&1 | FileCheck --check-prefix=MISSING-IMMARG %s -DFILE=%s
 // RUN: not llvm-tblgen -gen-intrinsic-impl -I %p/../../include -DDUPLICATE %s 2>&1 | FileCheck --check-prefix=DUPLICATE %s -DFILE=%s
+// RUN: not llvm-tblgen -gen-intrinsic-impl -I %p/../../include -DNEG_INDEX %s 2>&1 | FileCheck --check-prefix=NEG-INDEX %s -DFILE=%s
 
 #define TEST_INTRINSICS_SUPPRESS_DEFS
 include "llvm/IR/Intrinsics.td"
@@ -42,4 +43,11 @@ def int_rangeset_duplicate : Intrinsic<
     [ImmArg<ArgIndex<0>>,
      RangeSet<ArgIndex<0>, [[0, 2]]>,
      RangeSet<ArgIndex<0>, [[3, 4]]>]>;
+#endif
+
+#ifdef NEG_INDEX
+// NEG-INDEX: error: RangeSet should only apply to arguments
+def int_rangeset_neg_index : Intrinsic<
+    [llvm_i32_ty], [llvm_i16_ty],
+    [ImmArg<ArgIndex<0>>, RangeSet<ArgIndex<-2>, [[0, 2]]>]>;
 #endif
