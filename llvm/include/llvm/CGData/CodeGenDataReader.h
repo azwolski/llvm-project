@@ -138,8 +138,9 @@ public:
   }
   /// Return true if the header indicates the data has a stable function map.
   bool hasStableFunctionMap() const override {
-    return Header.DataKind &
-           static_cast<uint32_t>(CGDataKind::StableFunctionMergingMap);
+    return Header.Version >= IndexedCGData::CGDataVersion::Version2 &&
+           (Header.DataKind &
+            static_cast<uint32_t>(CGDataKind::StableFunctionMergingMap));
   }
 };
 
