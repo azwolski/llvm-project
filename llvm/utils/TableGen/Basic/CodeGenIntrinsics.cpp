@@ -534,7 +534,10 @@ void CodeGenIntrinsic::setProperty(const Record *R) {
 
     FnAttributes.push_back(Attr);
   } else if (R->isSubClassOf("IntrinsicArgAttr")) {
-    unsigned ArgNo = R->getValueAsInt("ArgNo");
+    int64_t ArgNo = R->getValueAsInt("ArgNo");
+    if (ArgNo < 0)
+      PrintFatalError(R->getLoc(),
+                      "IntrinsicArgAttr requires non-negative ArgNo");
     const Record *Attr = R->getValueAsDef("Attr");
     StringRef Kind = ArgNo == 0 ? "RetAttr" : "ParamAttr";
     if (!is_contained(Attr->getValueAsListOfDefs("Properties"),
@@ -553,6 +556,10 @@ void CodeGenIntrinsic::setProperty(const Record *R) {
       const Record *DefaultField = R->getValueAsDef("Default");
       const RecordVal *ValueField = DefaultField->getValue("Value");
       if (ValueField && !isa<UnsetInit>(ValueField->getValue())) {
+        if (ArgNo < 1)
+          PrintFatalError(
+              R->getLoc(),
+              "ImmArg default requires ArgNo >= 1 (0 is return value)");
         int64_t Value = DefaultField->getValueAsInt("Value");
         if (Value < 0)
           PrintFatalError(TheDef->getLoc(),
@@ -563,7 +570,7 @@ void CodeGenIntrinsic::setProperty(const Record *R) {
       }
     }
   } else if (R->isSubClassOf("RangeSet")) {
-    unsigned ArgNo = R->getValueAsInt("ArgNo");
+    int64_t ArgNo = R->getValueAsInt("ArgNo");
     const ListInit *RangeList = R->getValueAsListInit("Ranges");
     ImmArgRangeList Ranges;
 
@@ -582,7 +589,7 @@ void CodeGenIntrinsic::setProperty(const Record *R) {
           Ranges, getHalfOpenRange(R, cast<ListInit>(Range), "RangeSet"));
     addImmArgRangeSet(ParamNo, std::move(Ranges));
   } else if (R->isSubClassOf("ArgInfo")) {
-    unsigned ArgNo = R->getValueAsInt("ArgNo");
+    int64_t ArgNo = R->getValueAsInt("ArgNo");
     if (ArgNo < 1)
       PrintFatalError(R->getLoc(),
                       "ArgInfo requires ArgNo >= 1 (0 is return value)");
